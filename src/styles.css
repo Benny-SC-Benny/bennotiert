@@ -87,3 +87,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
   padding: 8px 8px 8px 18px; border-radius: var(--radius);
 }
 .hinweis button { background: none; border: 0; color: var(--bg); font-weight: 700; padding: 10px 12px; min-height: 44px; text-decoration: underline; }
+
+.eingabe .mikro { font-size: 1.5rem; }
+.eingabe .mikro.aktiv {
+  background: #c8483a; color: #fff; font-size: 1.2rem;
+  animation: puls 1.2s ease-in-out infinite;
+}
+@keyframes puls { 50% { box-shadow: 0 0 0 10px rgba(200, 72, 58, 0.25); } }
+@media (prefers-reduced-motion: reduce) { .eingabe .mikro.aktiv { animation: none; } }

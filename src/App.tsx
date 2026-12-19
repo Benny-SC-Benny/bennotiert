@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { aufnehmen, spracheMoeglich, type Aufnahme } from './sprache';
 import {
   addTask, clearDone, deleteTask, ensureStandardListe, getTasks, restoreTask, setDone,
   type Aufgabe, type Liste,
@@ -12,6 +13,9 @@ export function App() {
   const [text, setText] = useState('');
   const [hinweis, setHinweis] = useState<Hinweis | null>(null);
   const [erledigteOffen, setErledigteOffen] = useState(false);
+  const [hoertZu, setHoertZu] = useState(false);
+  const [zwischen, setZwischen] = useState('');
+  const aufnahme = useRef<Aufnahme | null>(null);
   const eingabe = useRef<HTMLInputElement>(null);
   const timer = useRef<number | undefined>(undefined);
 
@@ -37,22 +41,66 @@ export function App() {
     navigator.storage?.persist?.();
   }, []);
 
+  /** Legt eine Aufgabe an. Bei Sprache sofort mit „Rückgängig“, weil Erkennungsfehler vorkommen. */
+  const hinzufuegen = async (eingegeben: string, perSprache = false): Promise<boolean> => {
+    if (!liste) return false;
+    try {
+      const neu = await addTask(liste.id, eingegeben);
+      await laden(liste);
+      if (perSprache) {
+        zeigeHinweis({
+          text: `„${neu.text}“ hinzugefügt`,
+          rueckgaengig: async () => {
+            await deleteTask(neu.id);
+            await laden(liste);
+            setHinweis(null);
+          },
+        });
+      }
+      window.scrollTo({ top: document.body.scrollHeight });
+      return true;
+    } catch (err) {
+      fehler(err);
+      return false;
+    }
+  };
+
   const speichern = async (e: Event) => {
     e.preventDefault();
     if (!liste || !text.trim()) return;
     // Feld sofort leeren, damit schnell weitergetippt werden kann, ohne dass Zeichen verloren gehen.
     const eingegeben = text;
     setText('');
-    try {
-      await addTask(liste.id, eingegeben);
-      await laden(liste);
-      // Fokus bleibt im Feld, damit die Tastatur offen bleibt.
-      eingabe.current?.focus();
-      window.scrollTo({ top: document.body.scrollHeight });
-    } catch (err) {
-      setText((aktuell) => aktuell || eingegeben);
-      fehler(err);
+    // Fokus bleibt im Feld, damit die Tastatur offen bleibt.
+    eingabe.current?.focus();
+    if (!(await hinzufuegen(eingegeben))) setText((aktuell) => aktuell || eingegeben);
+  };
+
+  const sprechen = () => {
+    if (hoertZu) {
+      aufnahme.current?.stoppen();
+      return;
     }
+    setZwischen('');
+    const a = aufnehmen({
+      zwischen: setZwischen,
+      fertig: (t) => {
+        setHoertZu(false);
+        setZwischen('');
+        aufnahme.current = null;
+        if (t) void hinzufuegen(t, true);
+        else zeigeHinweis({ text: 'Ich habe nichts verstanden.' });
+      },
+      fehler: (t) => {
+        setHoertZu(false);
+        setZwischen('');
+        aufnahme.current = null;
+        zeigeHinweis({ text: t }, 7000);
+      },
+    });
+    if (!a) return;
+    aufnahme.current = a;
+    setHoertZu(true);
   };
 
   const umschalten = async (a: Aufgabe) => {
@@ -157,16 +205,28 @@ export function App() {
           ref={eingabe}
           value={text}
           onInput={(e) => setText((e.target as HTMLInputElement).value)}
-          placeholder="Neue Aufgabe …"
+          placeholder={hoertZu ? zwischen || 'Ich höre zu …' : 'Neue Aufgabe …'}
           aria-label="Neue Aufgabe"
           enterkeyhint="enter"
           autocomplete="off"
           autofocus
           maxLength={300}
+          disabled={hoertZu}
         />
-        <button type="submit" aria-label="Hinzufügen" disabled={!text.trim()}>
-          +
-        </button>
+        {!text.trim() && spracheMoeglich() ? (
+          <button
+            type="button"
+            class={hoertZu ? 'mikro aktiv' : 'mikro'}
+            aria-label={hoertZu ? 'Aufnahme beenden' : 'Aufgabe diktieren'}
+            onClick={sprechen}
+          >
+            {hoertZu ? '■' : '🎤'}
+          </button>
+        ) : (
+          <button type="submit" aria-label="Hinzufügen" disabled={!text.trim()}>
+            +
+          </button>
+        )}
       </form>
     </>
   );
