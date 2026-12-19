@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   _resetForTests, addList, addTask, clearDone, deleteList, deleteTask, ensureStandardListe,
   exportAll, getLists, getTasks, importAll, renameList, reorderLists, reorderTasks,
-  restoreTask, setDone, updateText,
+  restoreTask, setDone, updateText, offeneAnzahl,
 } from './db';
 
 beforeEach(async () => {
@@ -102,6 +102,18 @@ describe('Aufgaben', () => {
     expect(await clearDone(l.id)).toBe(1);
     expect((await getTasks(l.id)).map((t) => t.text)).toEqual(['b']);
     expect(await getTasks(l2.id)).toHaveLength(1);
+  });
+});
+
+describe('Zähler', () => {
+  it('zählt offene Aufgaben je Liste', async () => {
+    const [l] = await ensureStandardListe();
+    const l2 = await addList('B');
+    const a = await addTask(l.id, 'a');
+    await addTask(l.id, 'b');
+    await addTask(l2.id, 'c');
+    await setDone(a.id, true);
+    expect(await offeneAnzahl()).toEqual({ [l.id]: 1, [l2.id]: 1 });
   });
 });
 

@@ -1,14 +1,25 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { aufnehmen, spracheMoeglich, type Aufnahme } from './sprache';
 import {
-  addTask, clearDone, deleteTask, ensureStandardListe, getTasks, restoreTask, setDone,
+  addList, addTask, clearDone, deleteList, deleteTask, ensureStandardListe, getLists, getTasks,
+  offeneAnzahl, renameList, restoreTask, setDone,
   type Aufgabe, type Liste,
 } from './db';
+
+const MERKER = 'bennotiert.letzteListe';
+type Dialog = { art: 'neu' | 'umbenennen' | 'menue' } | null;
 
 type Hinweis = { text: string; rueckgaengig?: () => Promise<void> };
 
 export function App() {
+  const [listen, setListen] = useState<Liste[]>([]);
+  const [zaehler, setZaehler] = useState<Record<string, number>>({});
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [name, setName] = useState('');
+  const [loeschenFrage, setLoeschenFrage] = useState(false);
   const [liste, setListe] = useState<Liste | null>(null);
+  const listeRef = useRef<Liste | null>(null);
+  listeRef.current = liste;
   const [aufgaben, setAufgaben] = useState<Aufgabe[]>([]);
   const [text, setText] = useState('');
   const [hinweis, setHinweis] = useState<Hinweis | null>(null);
@@ -19,7 +30,24 @@ export function App() {
   const eingabe = useRef<HTMLInputElement>(null);
   const timer = useRef<number | undefined>(undefined);
 
-  const laden = async (l: Liste) => setAufgaben(await getTasks(l.id));
+  const laden = async (l: Liste) => {
+    const [a, z] = await Promise.all([getTasks(l.id), offeneAnzahl()]);
+    setAufgaben(a);
+    setZaehler(z);
+  };
+
+  const waehleListe = async (l: Liste) => {
+    setListe(l);
+    listeRef.current = l;
+    setErledigteOffen(false);
+    try {
+      localStorage.setItem(MERKER, l.id);
+      await laden(l);
+    } catch (err) {
+      fehler(err);
+    }
+    eingabe.current?.focus();
+  };
 
   const zeigeHinweis = (h: Hinweis, ms = 5000) => {
     clearTimeout(timer.current);
@@ -32,9 +60,12 @@ export function App() {
 
   useEffect(() => {
     ensureStandardListe()
-      .then(async ([erste]) => {
-        setListe(erste);
-        await laden(erste);
+      .then(async (alle) => {
+        setListen(alle);
+        const merker = localStorage.getItem(MERKER);
+        const start = alle.find((l) => l.id === merker) ?? alle[0];
+        setListe(start);
+        await laden(start);
       })
       .catch(fehler);
     // Speicher dauerhaft anfragen, damit Android die Daten nicht von selbst räumt.
@@ -43,6 +74,7 @@ export function App() {
 
   /** Legt eine Aufgabe an. Bei Sprache sofort mit „Rückgängig“, weil Erkennungsfehler vorkommen. */
   const hinzufuegen = async (eingegeben: string, perSprache = false): Promise<boolean> => {
+    const liste = listeRef.current;
     if (!liste) return false;
     try {
       const neu = await addTask(liste.id, eingegeben);
@@ -144,6 +176,48 @@ export function App() {
     }
   };
 
+  const dialogSchliessen = () => {
+    setDialog(null);
+    setLoeschenFrage(false);
+    setName('');
+    eingabe.current?.focus();
+  };
+
+  const listeSpeichern = async (e: Event) => {
+    e.preventDefault();
+    if (!liste || !dialog) return;
+    try {
+      if (dialog.art === 'neu') {
+        const neu = await addList(name);
+        setListen(await getLists());
+        dialogSchliessen();
+        await waehleListe(neu);
+      } else {
+        await renameList(liste.id, name);
+        const alle = await getLists();
+        setListen(alle);
+        setListe(alle.find((l) => l.id === liste.id) ?? liste);
+        dialogSchliessen();
+      }
+    } catch (err) {
+      fehler(err);
+    }
+  };
+
+  const listeLoeschen = async () => {
+    if (!liste) return;
+    try {
+      await deleteList(liste.id);
+      const alle = await getLists();
+      setListen(alle);
+      dialogSchliessen();
+      await waehleListe(alle[0]);
+      zeigeHinweis({ text: `Liste „${liste.name}“ gelöscht` });
+    } catch (err) {
+      fehler(err);
+    }
+  };
+
   const offen = aufgaben.filter((a) => !a.done);
   const erledigt = aufgaben.filter((a) => a.done);
 
@@ -169,6 +243,11 @@ export function App() {
     <>
       <header>
         <h1>{liste?.name ?? 'Bennotiert'}</h1>
+        {liste && (
+          <button class="menue" aria-label="Listen-Menü" onClick={() => setDialog({ art: 'menue' })}>
+            ⋯
+          </button>
+        )}
       </header>
       <main>
         {liste && offen.length === 0 && erledigt.length === 0 && (
@@ -202,6 +281,30 @@ export function App() {
           )}
         </div>
       )}
+      <div class="unten">
+        <nav class="chips" aria-label="Listen">
+          {listen.map((l) => (
+            <button
+              key={l.id}
+              class={l.id === liste?.id ? 'chip aktiv' : 'chip'}
+              aria-pressed={l.id === liste?.id}
+              onClick={() => l.id !== liste?.id && waehleListe(l)}
+            >
+              {l.name}
+              {zaehler[l.id] ? <span class="zahl">{zaehler[l.id]}</span> : null}
+            </button>
+          ))}
+          <button
+            class="chip neu"
+            aria-label="Neue Liste"
+            onClick={() => {
+              setName('');
+              setDialog({ art: 'neu' });
+            }}
+          >
+            +
+          </button>
+        </nav>
       <form class="eingabe" onSubmit={speichern}>
         <input
           ref={eingabe}
@@ -230,6 +333,71 @@ export function App() {
           </button>
         )}
       </form>
+      </div>
+      {dialog && liste && (
+        <div class="schleier" onClick={dialogSchliessen}>
+          <div class="blatt" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+            {dialog.art === 'menue' ? (
+              <>
+                <h2>{liste.name}</h2>
+                <button
+                  class="zeile"
+                  onClick={() => {
+                    setName(liste.name);
+                    setDialog({ art: 'umbenennen' });
+                  }}
+                >
+                  Liste umbenennen
+                </button>
+                {listen.length > 1 &&
+                  (loeschenFrage ? (
+                    <div class="warnung">
+                      <p>
+                        „{liste.name}“
+                        {aufgaben.length === 0
+                          ? ''
+                          : aufgaben.length === 1
+                            ? ' mit der einen Aufgabe'
+                            : ` mit allen ${aufgaben.length} Aufgaben`}{' '}
+                        löschen? Das lässt sich nicht rückgängig machen.
+                      </p>
+                      <button class="gefahr" onClick={listeLoeschen}>
+                        Ja, endgültig löschen
+                      </button>
+                    </div>
+                  ) : (
+                    <button class="zeile rot" onClick={() => setLoeschenFrage(true)}>
+                      Liste löschen
+                    </button>
+                  ))}
+                <button class="zeile" onClick={dialogSchliessen}>
+                  Schließen
+                </button>
+              </>
+            ) : (
+              <form onSubmit={listeSpeichern}>
+                <h2>{dialog.art === 'neu' ? 'Neue Liste' : 'Liste umbenennen'}</h2>
+                <input
+                  value={name}
+                  onInput={(e) => setName((e.target as HTMLInputElement).value)}
+                  placeholder="Name der Liste"
+                  aria-label="Name der Liste"
+                  maxLength={40}
+                  autofocus
+                />
+                <div class="knoepfe">
+                  <button type="button" class="zeile" onClick={dialogSchliessen}>
+                    Abbrechen
+                  </button>
+                  <button type="submit" class="haupt" disabled={!name.trim()}>
+                    Speichern
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
 }

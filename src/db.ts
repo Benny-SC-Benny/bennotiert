@@ -137,6 +137,15 @@ export async function getTasks(listId: string): Promise<Aufgabe[]> {
   return alle.sort((a, b) => a.order - b.order);
 }
 
+/** Anzahl offener Aufgaben je Liste (für die Zahl auf den Listen-Chips). */
+export async function offeneAnzahl(): Promise<Record<string, number>> {
+  const n: Record<string, number> = {};
+  for (const a of await (await db()).getAll('tasks')) {
+    if (!a.done) n[a.listId] = (n[a.listId] ?? 0) + 1;
+  }
+  return n;
+}
+
 /** Neue Aufgabe kommt ans Ende der offenen Aufgaben (Eingabefeld sitzt unten). */
 export async function addTask(listId: string, text: string): Promise<Aufgabe> {
   const t = bereinigeText(text);
