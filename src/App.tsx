@@ -3,7 +3,7 @@ import { aufnehmen, spracheMoeglich, type Aufnahme } from './sprache';
 import { ausweichen, verschiebe, zielIndex } from './sortieren';
 import {
   addList, addTask, clearDone, deleteList, deleteTask, ensureStandardListe, getLists, getTasks,
-  exportAll, importAll, offeneAnzahl, renameList, reorderLists, reorderTasks, restoreTask, setDone,
+  exportAll, importAll, offeneAnzahl, renameList, reorderLists, reorderTasks, restoreTask, setDone, updateText,
   type Aufgabe, type Backup, type Liste,
 } from './db';
 import { anzahl, leseSicherung, sicherungsDateiname, vorTagen } from './sicherung';
@@ -17,6 +17,9 @@ type Dialog = { art: 'neu' | 'umbenennen' | 'menue' | 'daten' | 'import' } | nul
 
 type Hinweis = { text: string; rueckgaengig?: () => Promise<void> };
 
+/** Markiert beim Öffnen den ganzen Text. Feste Funktion, damit es nicht bei jedem Tastendruck passiert. */
+const markieren = (el: HTMLInputElement | null) => el?.select();
+
 export function App() {
   const [listen, setListen] = useState<Liste[]>([]);
   const [zaehler, setZaehler] = useState<Record<string, number>>({});
@@ -28,6 +31,8 @@ export function App() {
   listeRef.current = liste;
   const aufgabenRef = useRef<Aufgabe[]>([]);
   const dateiwahl = useRef<HTMLInputElement>(null);
+  const [bearbeite, setBearbeite] = useState<{ id: string; text: string } | null>(null);
+  const bearbeitetFertig = useRef(false);
   const [vorschau, setVorschau] = useState<{ backup: Backup; name: string } | null>(null);
   const [installEreignis, setInstallEreignis] = useState<InstallEreignis | null>(null);
   const [geschuetzt, setGeschuetzt] = useState<boolean | null>(null);
@@ -197,6 +202,26 @@ export function App() {
       const n = await clearDone(liste.id);
       await laden(liste);
       zeigeHinweis({ text: n === 1 ? '1 Aufgabe gelöscht' : `${n} Aufgaben gelöscht` });
+    } catch (err) {
+      fehler(err);
+    }
+  };
+
+  const bearbeitenStart = (a: Aufgabe) => {
+    bearbeitetFertig.current = false;
+    setBearbeite({ id: a.id, text: a.text });
+  };
+
+  /** Übernimmt die Änderung (speichern=true) oder verwirft sie. Läuft nur einmal je Bearbeitung. */
+  const bearbeitenEnde = async (a: Aufgabe, speichern: boolean) => {
+    if (bearbeitetFertig.current) return;
+    bearbeitetFertig.current = true;
+    const neu = bearbeite?.text.trim().replace(/\s+/g, ' ') ?? '';
+    setBearbeite(null);
+    if (!speichern || !neu || neu === a.text || !listeRef.current) return;
+    try {
+      await updateText(a.id, neu);
+      await laden(listeRef.current);
     } catch (err) {
       fehler(err);
     }
@@ -434,7 +459,31 @@ export function App() {
       >
         {a.done ? '✓' : ''}
       </button>
-      <span class="text">{a.text}</span>
+      {bearbeite?.id === a.id ? (
+        <input
+          class="text-feld"
+          value={bearbeite.text}
+          maxLength={300}
+          aria-label="Aufgabe bearbeiten"
+          enterkeyhint="done"
+          autofocus
+          ref={markieren}
+          onInput={(e) => setBearbeite({ id: a.id, text: (e.target as HTMLInputElement).value })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void bearbeitenEnde(a, true);
+            } else if (e.key === 'Escape') {
+              void bearbeitenEnde(a, false);
+            }
+          }}
+          onBlur={() => void bearbeitenEnde(a, true)}
+        />
+      ) : (
+        <button class="text" aria-label={`„${a.text}“ bearbeiten`} onClick={() => bearbeitenStart(a)}>
+          {a.text}
+        </button>
+      )}
       <button class="weg" aria-label={`„${a.text}“ löschen`} onClick={() => loeschen(a)}>
         ×
       </button>

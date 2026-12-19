@@ -62,7 +62,14 @@ body.zieht-aktiv { user-select: none; -webkit-user-select: none; }
   color: var(--akzent-text); font-size: 1.3rem; line-height: 1;
 }
 .erledigt .haken { background: var(--akzent); }
-.text { flex: 1; overflow-wrap: anywhere; }
+.text {
+  flex: 1; overflow-wrap: anywhere; text-align: left; min-height: 44px; padding: 8px 4px;
+  background: none; border: 0; font: inherit; color: inherit;
+}
+.text-feld {
+  flex: 1; min-width: 0; height: 44px; padding: 0 10px; font-size: 16px;
+  border: 1px solid var(--akzent); border-radius: 10px; background: var(--bg); color: var(--text);
+}
 .erledigt .text { color: var(--text-leise); text-decoration: line-through; }
 .weg {
   flex: none; width: 44px; height: 44px; border: 0; background: transparent;
