@@ -254,8 +254,8 @@ function istAufgabe(x: unknown): x is Aufgabe {
   );
 }
 
-/** Ersetzt ALLE Daten durch den Inhalt der Sicherung. Prüft vorher alles, schreibt dann in einer Transaktion. */
-export async function importAll(roh: unknown): Promise<{ lists: number; tasks: number }> {
+/** Prüft, ob `roh` eine gültige Sicherung ist, und gibt sie typisiert zurück. Schreibt nichts. */
+export function pruefeSicherung(roh: unknown): Backup {
   const b = roh as Backup;
   if (
     !b ||
@@ -273,6 +273,12 @@ export async function importAll(roh: unknown): Promise<{ lists: number; tasks: n
   if (!b.tasks.every((a) => listIds.has(a.listId))) {
     throw new Error('Die Sicherung ist beschädigt (Aufgaben ohne Liste).');
   }
+  return b;
+}
+
+/** Ersetzt ALLE Daten durch den Inhalt der Sicherung. Prüft vorher alles, schreibt dann in einer Transaktion. */
+export async function importAll(roh: unknown): Promise<{ lists: number; tasks: number }> {
+  const b = pruefeSicherung(roh);
   const d = await db();
   const tx = d.transaction(['lists', 'tasks'], 'readwrite');
   await tx.objectStore('lists').clear();

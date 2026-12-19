@@ -3,12 +3,17 @@ import { aufnehmen, spracheMoeglich, type Aufnahme } from './sprache';
 import { ausweichen, verschiebe, zielIndex } from './sortieren';
 import {
   addList, addTask, clearDone, deleteList, deleteTask, ensureStandardListe, getLists, getTasks,
-  offeneAnzahl, renameList, reorderLists, reorderTasks, restoreTask, setDone,
-  type Aufgabe, type Liste,
+  exportAll, importAll, offeneAnzahl, renameList, reorderLists, reorderTasks, restoreTask, setDone,
+  type Aufgabe, type Backup, type Liste,
 } from './db';
+import { anzahl, leseSicherung, sicherungsDateiname, vorTagen } from './sicherung';
 
 const MERKER = 'bennotiert.letzteListe';
-type Dialog = { art: 'neu' | 'umbenennen' | 'menue' } | null;
+const SICHERUNG = 'bennotiert.letzteSicherung';
+interface InstallEreignis extends Event {
+  prompt: () => Promise<void>;
+}
+type Dialog = { art: 'neu' | 'umbenennen' | 'menue' | 'daten' | 'import' } | null;
 
 type Hinweis = { text: string; rueckgaengig?: () => Promise<void> };
 
@@ -22,6 +27,14 @@ export function App() {
   const listeRef = useRef<Liste | null>(null);
   listeRef.current = liste;
   const aufgabenRef = useRef<Aufgabe[]>([]);
+  const dateiwahl = useRef<HTMLInputElement>(null);
+  const [vorschau, setVorschau] = useState<{ backup: Backup; name: string } | null>(null);
+  const [installEreignis, setInstallEreignis] = useState<InstallEreignis | null>(null);
+  const [geschuetzt, setGeschuetzt] = useState<boolean | null>(null);
+  const [letzteSicherung, setLetzteSicherung] = useState<number | null>(() => {
+    const t = Number(localStorage.getItem(SICHERUNG));
+    return t > 0 ? t : null;
+  });
   const [aufgaben, setAufgaben] = useState<Aufgabe[]>([]);
   const [text, setText] = useState('');
   const [hinweis, setHinweis] = useState<Hinweis | null>(null);
@@ -71,7 +84,18 @@ export function App() {
       })
       .catch(fehler);
     // Speicher dauerhaft anfragen, damit Android die Daten nicht von selbst räumt.
-    navigator.storage?.persist?.();
+    navigator.storage?.persist?.().then(setGeschuetzt, () => {});
+    const vorInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallEreignis(e as InstallEreignis);
+    };
+    const nachInstall = () => setInstallEreignis(null);
+    addEventListener('beforeinstallprompt', vorInstall);
+    addEventListener('appinstalled', nachInstall);
+    return () => {
+      removeEventListener('beforeinstallprompt', vorInstall);
+      removeEventListener('appinstalled', nachInstall);
+    };
   }, []);
 
   /** Legt eine Aufgabe an. Bei Sprache sofort mit „Rückgängig“, weil Erkennungsfehler vorkommen. */
@@ -176,6 +200,63 @@ export function App() {
     } catch (err) {
       fehler(err);
     }
+  };
+
+  const sicherungSpeichern = async () => {
+    try {
+      const blob = new Blob([JSON.stringify(await exportAll(), null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = sicherungsDateiname(new Date());
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      const jetzt = Date.now();
+      localStorage.setItem(SICHERUNG, String(jetzt));
+      setLetzteSicherung(jetzt);
+      zeigeHinweis({ text: 'Sicherung gespeichert. Du findest sie im Ordner „Downloads“.' }, 7000);
+    } catch (err) {
+      fehler(err);
+    }
+  };
+
+  const dateiGewaehlt = async (e: Event) => {
+    const feld = e.currentTarget as HTMLInputElement;
+    const datei = feld.files?.[0];
+    feld.value = '';
+    if (!datei) return;
+    try {
+      const backup = leseSicherung(await datei.text(), datei.size);
+      setVorschau({ backup, name: datei.name });
+      setDialog({ art: 'import' });
+    } catch (err) {
+      fehler(err);
+    }
+  };
+
+  const sicherungEinspielen = async () => {
+    if (!vorschau) return;
+    try {
+      const n = await importAll(vorschau.backup);
+      const alle = await getLists();
+      setListen(alle);
+      setVorschau(null);
+      dialogSchliessen();
+      await waehleListe(alle[0]);
+      zeigeHinweis({ text: `Sicherung geladen: ${anzahl(n.lists, 'Liste', 'Listen')}, ${anzahl(n.tasks, 'Aufgabe', 'Aufgaben')}.` }, 7000);
+    } catch (err) {
+      fehler(err);
+    }
+  };
+
+  const installieren = async () => {
+    if (!installEreignis) return;
+    await installEreignis.prompt();
+    setInstallEreignis(null);
   };
 
   const dialogSchliessen = () => {
@@ -455,6 +536,13 @@ export function App() {
         )}
       </form>
       </div>
+      <input
+        ref={dateiwahl}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        onChange={dateiGewaehlt}
+      />
       {dialog && liste && (
         <div class="schleier" onClick={dialogSchliessen}>
           <div class="blatt" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
@@ -501,8 +589,67 @@ export function App() {
                     Liste nach rechts schieben
                   </button>
                 )}
+                <button class="zeile" onClick={() => setDialog({ art: 'daten' })}>
+                  Sicherung und App
+                </button>
                 <button class="zeile" onClick={dialogSchliessen}>
                   Schließen
+                </button>
+              </>
+            ) : dialog.art === 'daten' ? (
+              <>
+                <h2>Sicherung und App</h2>
+                <p class="info">
+                  Deine Aufgaben liegen nur auf diesem Handy. Speichere regelmäßig eine Sicherung,
+                  damit nichts verloren geht, wenn du die Browserdaten löschst oder das Handy
+                  wechselst.
+                </p>
+                <p class="info">
+                  Letzte Sicherung: <strong>{vorTagen(letzteSicherung)}</strong>
+                  {geschuetzt === false && (
+                    <>
+                      <br />
+                      Android könnte den Speicher bei Platzmangel räumen. Installiere die App, das
+                      schützt ihn meist.
+                    </>
+                  )}
+                </p>
+                <button class="zeile" onClick={sicherungSpeichern}>
+                  Sicherung speichern (Datei)
+                </button>
+                <button class="zeile" onClick={() => dateiwahl.current?.click()}>
+                  Sicherung laden (Datei)
+                </button>
+                {installEreignis && (
+                  <button class="zeile" onClick={installieren}>
+                    App auf dem Startbildschirm installieren
+                  </button>
+                )}
+                <button class="zeile" onClick={dialogSchliessen}>
+                  Schließen
+                </button>
+              </>
+            ) : dialog.art === 'import' && vorschau ? (
+              <>
+                <h2>Sicherung laden?</h2>
+                <div class="warnung">
+                  <p>
+                    „{vorschau.name}“ enthält {anzahl(vorschau.backup.lists.length, 'Liste', 'Listen')} und{' '}
+                    {anzahl(vorschau.backup.tasks.length, 'Aufgabe', 'Aufgaben')}. Alles, was jetzt in der App steht, wird
+                    dadurch <strong>ersetzt</strong>.
+                  </p>
+                  <button class="gefahr" onClick={sicherungEinspielen}>
+                    Ja, jetzt ersetzen
+                  </button>
+                </div>
+                <button
+                  class="zeile"
+                  onClick={() => {
+                    setVorschau(null);
+                    dialogSchliessen();
+                  }}
+                >
+                  Abbrechen
                 </button>
               </>
             ) : (

@@ -158,3 +158,5 @@ body.zieht-aktiv { user-select: none; -webkit-user-select: none; }
 .gefahr { background: #c8483a; color: #fff; width: 100%; }
 .warnung { border-top: 1px solid var(--linie); padding: 12px; }
 .warnung p { margin: 0 0 12px; }
+.info { margin: 0 4px 12px; color: var(--text-leise); font-size: 0.95rem; }
+.info strong { color: var(--text); }
