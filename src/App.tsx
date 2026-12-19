@@ -82,6 +82,8 @@ export function App() {
       return;
     }
     setZwischen('');
+    clearTimeout(timer.current);
+    setHinweis(null);
     const a = aufnehmen({
       zwischen: setZwischen,
       fertig: (t) => {
