@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { aufnehmen, spracheMoeglich, type Aufnahme } from './sprache';
+import { ausweichen, verschiebe, zielIndex } from './sortieren';
 import {
   addList, addTask, clearDone, deleteList, deleteTask, ensureStandardListe, getLists, getTasks,
-  offeneAnzahl, renameList, restoreTask, setDone,
+  offeneAnzahl, renameList, reorderLists, reorderTasks, restoreTask, setDone,
   type Aufgabe, type Liste,
 } from './db';
 
@@ -20,6 +21,7 @@ export function App() {
   const [liste, setListe] = useState<Liste | null>(null);
   const listeRef = useRef<Liste | null>(null);
   listeRef.current = liste;
+  const aufgabenRef = useRef<Aufgabe[]>([]);
   const [aufgaben, setAufgaben] = useState<Aufgabe[]>([]);
   const [text, setText] = useState('');
   const [hinweis, setHinweis] = useState<Hinweis | null>(null);
@@ -218,11 +220,130 @@ export function App() {
     }
   };
 
+  aufgabenRef.current = aufgaben;
   const offen = aufgaben.filter((a) => !a.done);
   const erledigt = aufgaben.filter((a) => a.done);
 
-  const zeile = (a: Aufgabe) => (
+  /** Speichert eine neue Reihenfolge der offenen Aufgaben (Erledigte behalten ihre). */
+  const reihenfolgeSpeichern = async (neueOffen: Aufgabe[]) => {
+    const l = listeRef.current;
+    if (!l) return;
+    const erledigte = aufgabenRef.current.filter((a) => a.done);
+    setAufgaben([...neueOffen, ...erledigte]);
+    try {
+      await reorderTasks(l.id, [...neueOffen, ...erledigte].map((a) => a.id));
+    } catch (err) {
+      fehler(err);
+      await laden(l);
+    }
+  };
+
+  const mitPfeilen = (e: KeyboardEvent, i: number) => {
+    const richtung = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+    const aktuell = aufgabenRef.current.filter((a) => !a.done);
+    if (!richtung || i + richtung < 0 || i + richtung >= aktuell.length) return;
+    e.preventDefault();
+    void reihenfolgeSpeichern(verschiebe(aktuell, i, i + richtung));
+  };
+
+  /** Ziehen am Griff: Zeile folgt dem Finger, die anderen weichen aus, beim Loslassen wird gespeichert. */
+  const ziehenStart = (e: PointerEvent, index: number) => {
+    const griff = e.currentTarget as HTMLElement;
+    const li = griff.closest('li') as HTMLElement;
+    const items = Array.from(li.parentElement!.children) as HTMLElement[];
+    if (items.length < 2) return;
+    e.preventDefault();
+    griff.setPointerCapture(e.pointerId);
+
+    const scroll0 = window.scrollY;
+    const mitten = items.map((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top + scroll0 + r.height / 2;
+    });
+    const schritt = li.offsetHeight + parseFloat(getComputedStyle(li).marginBottom);
+    const startY = e.clientY + scroll0;
+    let clientY = e.clientY;
+    let ziel = index;
+    let raf = 0;
+
+    li.classList.add('zieht');
+    document.body.classList.add('zieht-aktiv');
+    navigator.vibrate?.(10);
+
+    const aktualisieren = () => {
+      const dy = clientY + window.scrollY - startY;
+      li.style.transform = `translateY(${dy}px)`;
+      ziel = zielIndex(mitten, index, mitten[index] + dy);
+      items.forEach((el, i) => {
+        if (i === index) return;
+        const a = ausweichen(i, index, ziel);
+        el.style.transform = a ? `translateY(${a * schritt}px)` : '';
+      });
+    };
+
+    // Am oberen und unteren Rand automatisch scrollen (unten liegt die feste Eingabeleiste).
+    const scrollSchleife = () => {
+      const v = clientY < 130 ? -12 : clientY > window.innerHeight - 190 ? 12 : 0;
+      if (v) {
+        window.scrollBy(0, v);
+        aktualisieren();
+      }
+      raf = requestAnimationFrame(scrollSchleife);
+    };
+    raf = requestAnimationFrame(scrollSchleife);
+
+    const bewegt = (ev: PointerEvent) => {
+      clientY = ev.clientY;
+      aktualisieren();
+    };
+    const ende = (ev: PointerEvent) => {
+      cancelAnimationFrame(raf);
+      griff.removeEventListener('pointermove', bewegt);
+      griff.removeEventListener('pointerup', ende);
+      griff.removeEventListener('pointercancel', ende);
+      document.body.classList.remove('zieht-aktiv');
+      // Ohne Animation zurücksetzen, sonst springen die Zeilen sichtbar zurück.
+      items.forEach((el) => {
+        el.style.transition = 'none';
+        el.style.transform = '';
+      });
+      li.classList.remove('zieht');
+      requestAnimationFrame(() => items.forEach((el) => (el.style.transition = '')));
+      if (ev.type === 'pointerup' && ziel !== index) {
+        const aktuell = aufgabenRef.current.filter((a) => !a.done);
+        void reihenfolgeSpeichern(verschiebe(aktuell, index, ziel));
+      }
+    };
+    griff.addEventListener('pointermove', bewegt);
+    griff.addEventListener('pointerup', ende);
+    griff.addEventListener('pointercancel', ende);
+  };
+
+  const listeVerschieben = async (richtung: -1 | 1) => {
+    if (!liste) return;
+    const i = listen.findIndex((l) => l.id === liste.id);
+    if (i < 0 || i + richtung < 0 || i + richtung >= listen.length) return;
+    try {
+      await reorderLists(verschiebe(listen, i, i + richtung).map((l) => l.id));
+      setListen(await getLists());
+    } catch (err) {
+      fehler(err);
+    }
+  };
+
+  const zeile = (a: Aufgabe, index: number) => (
     <li key={a.id} class={a.done ? 'aufgabe erledigt' : 'aufgabe'}>
+      {!a.done && offen.length > 1 && (
+        <button
+          class="griff"
+          aria-label={`„${a.text}“ verschieben (ziehen oder Pfeiltasten)`}
+          onPointerDown={(e) => ziehenStart(e, index)}
+          onKeyDown={(e) => mitPfeilen(e, index)}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          ⠿
+        </button>
+      )}
       <button
         class="haken"
         role="checkbox"
@@ -256,7 +377,7 @@ export function App() {
         {liste && offen.length === 0 && erledigt.length > 0 && (
           <p class="leer">Alles erledigt. 🎉</p>
         )}
-        <ul>{offen.map(zeile)}</ul>
+        <ul>{offen.map((a, i) => zeile(a, i))}</ul>
         {erledigt.length > 0 && (
           <section>
             <div class="erledigt-kopf">
@@ -269,7 +390,7 @@ export function App() {
                 </button>
               )}
             </div>
-            {erledigteOffen && <ul>{erledigt.map(zeile)}</ul>}
+            {erledigteOffen && <ul>{erledigt.map((a, i) => zeile(a, i))}</ul>}
           </section>
         )}
       </main>
@@ -370,6 +491,16 @@ export function App() {
                       Liste löschen
                     </button>
                   ))}
+                {listen.findIndex((l) => l.id === liste.id) > 0 && (
+                  <button class="zeile" onClick={() => listeVerschieben(-1)}>
+                    Liste nach links schieben
+                  </button>
+                )}
+                {listen.findIndex((l) => l.id === liste.id) < listen.length - 1 && (
+                  <button class="zeile" onClick={() => listeVerschieben(1)}>
+                    Liste nach rechts schieben
+                  </button>
+                )}
                 <button class="zeile" onClick={dialogSchliessen}>
                   Schließen
                 </button>
